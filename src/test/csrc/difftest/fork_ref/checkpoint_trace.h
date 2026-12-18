@@ -1,0 +1,20 @@
+/* Copyright (c) 2026 BOSC. Licensed under Mulan PSL v2. */
+#ifndef DIFFTEST_CHECKPOINT_TRACE_H
+#define DIFFTEST_CHECKPOINT_TRACE_H
+
+#include "ref_drive.h"
+
+// The checker and its COW child have independent cursors into the same
+// mapping. The child reads only the prefix accepted by the supervisor.
+class CheckpointTrace {
+public:
+  bool open();
+  void close();
+
+private:
+  char *data = nullptr;
+  static constexpr size_t CAPACITY = 256ULL << 20;
+  size_t offset = 0;
+};
+
+#endif
