@@ -219,17 +219,23 @@ void fpga_init() {
   xdma_device->fpga_io(HOST_IO_CFG_RESET, true);
   sleep(1);
 
+  // FPGA DDR initialization and host RAM construction are independent. Start
+  // the unchanged device command first, then join it before any H2C/CPU access.
+  uint32_t init_mem_start = 0;
+  if (args.random_mem) {
+    xdma_device->fpga_io(HOST_IO_SEED, args.seed);
+    xdma_device->fpga_io(HOST_IO_RAM_SIZE_MB, ram_size_mb);
+    printf("[fpga-host] init mem with seed = %d, size = %dMB\n", args.seed, ram_size_mb);
+    init_mem_start = uptime();
+    xdma_device->fpga_io(HOST_IO_MEM_INIT, true);
+  }
+
   init_ram(args.image, ram_size, args.random_mem, args.seed);
   init_flash(args.flash_bin);
 
   init_device();
 
   if (args.random_mem) {
-    xdma_device->fpga_io(HOST_IO_SEED, args.seed);
-    xdma_device->fpga_io(HOST_IO_RAM_SIZE_MB, ram_size_mb);
-    printf("[fpga-host] init mem with seed = %d, size = %dMB\n", args.seed, ram_size_mb);
-    uint32_t init_mem_start = uptime();
-    xdma_device->fpga_io(HOST_IO_MEM_INIT, true);
     xdma_device->wait_fpga_io_done(HOST_IO_MEM_INIT, "memory random init");
     printf("[fpga-host] init mem done, elapsed = %ums\n", uptime() - init_mem_start);
   }
