@@ -36,6 +36,9 @@ void init_goldenmem() {
   if (pmem == (uint8_t *)MAP_FAILED) {
     Info("ERROR allocating physical memory. \n");
   }
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  madvise(pmem, pmem_size, MADV_HUGEPAGE);
+#endif
   simMemory->clone_on_demand([](uint64_t offset, void *src, size_t n) { nonzero_large_memcpy(pmem + offset, src, n); },
                              true);
   ref_golden_mem = pmem;

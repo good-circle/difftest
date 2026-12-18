@@ -193,6 +193,10 @@ MmapMemory::MmapMemory(const char *image, uint64_t n_bytes, bool random_mem, uin
       assert(0);
     }
   }
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  // Request large pages before initialization populates the page tables.
+  madvise(ram, memory_size, MADV_HUGEPAGE);
+#endif
   Info("Using simulated %luMB RAM\n", memory_size / (1024 * 1024));
   if (random_mem) {
     if (seed == 0) {
