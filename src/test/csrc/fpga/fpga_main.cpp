@@ -305,6 +305,11 @@ void fpga_init() {
 #endif // FPGA_SIM
 
   difftest_init(args.enable_diff, ram_size);
+#ifdef CONFIG_DIFFTEST_FORK_REF
+  if (args.take_cpt_interval &&
+      !checkpoint_history_init(difftest[0]->proxy, args.take_cpt_interval, args.take_cpt_by_cycle))
+    exit(EXIT_FAILURE);
+#endif
 #ifdef CONFIG_DIFFTEST_FAST_REF
   if (args.enable_diff) {
     const auto mode = args.ref_mode == RefMode::SLOW ? REF_EXEC_SLOW : REF_EXEC_FAST;

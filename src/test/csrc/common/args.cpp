@@ -47,6 +47,8 @@ enum {
   OPT_NO_LINK,
   OPT_XDMA_BATCH_READ,
   OPT_ILA_SIZE,
+  OPT_TAKE_CPT_INTERVAL,
+  OPT_TAKE_CPT_CYCLE_INTERVAL,
 #endif
   OPT_CORE_CLOCK_HALF_PERIOD,
   OPT_ACCELERATOR_CLOCK_HALF_PERIOD,
@@ -166,6 +168,8 @@ static inline void print_help(const char *file) {
 #ifdef FPGA_HOST
   printf("      --no-link              disable DiffTest transport (implies --no-diff)\n");
   printf("      --xdma-batch-read      enable C2H batch reads for local single-channel XDMA with a packet pool\n");
+  printf("      --take-cpt-interval=N  checkpoint grid in retired DUT instructions (K/M/B)\n");
+  printf("      --take-cpt-cycle-interval=N checkpoint grid in DUT cycles (K/M/B)\n");
   printf("      --ila-size=N           maximum DUT cycles ahead of SLOW, 0 disables (default)\n");
 #endif
   printf("      --no-squash            disable squash\n");
@@ -257,6 +261,8 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     { "no-link",           0, NULL, OPT_NO_LINK },
     { "xdma-batch-read",   0, NULL, OPT_XDMA_BATCH_READ },
     { "ila-size",          1, NULL, OPT_ILA_SIZE },
+    { "take-cpt-interval", 1, NULL, OPT_TAKE_CPT_INTERVAL },
+    { "take-cpt-cycle-interval", 1, NULL, OPT_TAKE_CPT_CYCLE_INTERVAL },
 #endif
 #ifdef CONFIG_DIFFTEST_FAST_REF
     { "ref-mode",          1, NULL, OPT_REF_MODE },
@@ -455,6 +461,17 @@ CommonArgs parse_args(int argc, const char *argv[]) {
         args.enable_link = false;
         args.enable_diff = false;
         continue;
+      case OPT_TAKE_CPT_CYCLE_INTERVAL:
+      case OPT_TAKE_CPT_INTERVAL: {
+        args.take_cpt_by_cycle = o == OPT_TAKE_CPT_CYCLE_INTERVAL;
+        const char *option = long_options[long_index].name;
+        args.take_cpt_interval = parse_instr_count(optarg, option);
+        if (!args.take_cpt_interval) {
+          fprintf(stderr, "[ERROR] --%s requires a positive interval\n", option);
+          exit(EINVAL);
+        }
+        continue;
+      }
 #endif
       case OPT_CPU_AXI_DELAY: {
         long long cpu_axi_delay = atoll_strict(optarg, "cpu-axi-delay");
@@ -568,6 +585,15 @@ CommonArgs parse_args(int argc, const char *argv[]) {
     exit(EXIT_FAILURE);
   }
 #endif
+#if defined(CONFIG_DIFFTEST_FORK_REF) && defined(DIFFTEST_HOSTIF_XDMA)
+  const bool can_capture = args.enable_diff && args.ref_mode == RefMode::FORK;
+#else
+  const bool can_capture = false;
+#endif
+  if (args.take_cpt_interval && !can_capture) {
+    fprintf(stderr, "[ERROR] FPGA checkpoints require XDMA and REF checking with --ref-mode=fork\n");
+    exit(EINVAL);
+  }
   if (args.ila_size && (!args.enable_diff || !args.enable_link || args.refdrive_trace_name)) {
     fprintf(stderr, "[ERROR] --ila-size requires REF checking and cannot use RefDriveTrace\n");
     exit(EINVAL);
