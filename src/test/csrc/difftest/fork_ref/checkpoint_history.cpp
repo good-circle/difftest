@@ -15,6 +15,7 @@
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -80,7 +81,25 @@ struct Snapshot {
 Snapshot *slots = nullptr;
 size_t slot_count;
 std::string directory;
+bool failed = false;
 
+bool wait_child(pid_t pid) {
+  int status;
+  return TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) == pid && status == 0;
+}
+
+// Wake each holder once. An empty request just releases the COW state.
+void release(Snapshot &h, unsigned targets = 0) {
+  const pid_t pid = h.pid.exchange(0);
+  if (!pid)
+    return;
+  h.target_count = targets;
+  sem_post(&h.ready);
+  if (!wait_child(pid)) {
+    fprintf(stderr, "[HISTORY_ERROR] holder failed segment=%lu pid=%d\n", h.seq, pid);
+    failed = true;
+  }
+}
 } // namespace
 
 bool checkpoint_history_enabled() {
@@ -112,6 +131,23 @@ bool checkpoint_history_init(RefProxy *proxy, uint64_t fine_interval, bool use_c
   fprintf(stderr, "[HISTORY_INIT] fine_interval=%lu unit=%s directory=%s\n", options.interval, options.unit(),
           directory.c_str());
   return true;
+}
+
+void checkpoint_history_discard(uint64_t seq) {
+  if (slots)
+    release(slots[seq % slot_count]);
+}
+
+bool checkpoint_history_poll() {
+  for (size_t i = 0; i < slot_count; ++i) {
+    const pid_t pid = slots[i].pid;
+    if (pid > 0 && TEMP_FAILURE_RETRY(waitpid(pid, nullptr, WNOHANG)) != 0) {
+      fprintf(stderr, "[HISTORY_ERROR] holder exited segment=%lu pid=%d\n", slots[i].seq, pid);
+      slots[i].pid = 0;
+      failed = true;
+    }
+  }
+  return !failed;
 }
 
 #endif
