@@ -2,6 +2,7 @@
 #ifdef CONFIG_DIFFTEST_FORK_REF
 #include "checkpoint_history.h"
 #include "common.h"
+#include "diffstate.h"
 #include "mpool.h"
 #include <algorithm>
 #include <atomic>
@@ -85,6 +86,7 @@ Snapshot *slots = nullptr;
 size_t slot_count;
 std::deque<Snapshot *> retained;
 std::string directory;
+CheckpointTrace trace;
 bool failed = false;
 
 bool wait_child(pid_t pid) {
@@ -150,6 +152,45 @@ struct Writers {
     return publish && published == jobs.size();
   }
 };
+
+bool replay(const Snapshot &h, RefProxy *proxy, Writers &output) {
+  DiffState state(0);
+  RefDriveExecutor executor(proxy, &state);
+  auto p = h.base;
+  uint64_t selected_window = p.window;
+  for (unsigned i = 0; i < h.target_count; ++i) {
+    const auto target = h.targets[i];
+    while (options.count(p) < target) {
+      if (p.window == h.end.window || !trace.replay(executor, p))
+        return false;
+    }
+    const auto actual = options.count(p);
+    const auto rounding = actual - target;
+    fprintf(stderr, "[HISTORY_PRECISION] requested=%lu actual=%lu rounding=%lu unit=%s window=%lu\n", target, actual,
+            rounding, options.unit(), p.window);
+    if (rounding > options.max_rounding) {
+      fprintf(stderr, "[HISTORY_SKIP_IMPRECISE] requested=%lu actual=%lu rounding=%lu limit=%lu unit=%s window=%lu\n",
+              target, actual, rounding, options.max_rounding, options.unit(), p.window);
+      continue;
+    }
+    if (selected_window == p.window) {
+      fprintf(stderr, "[HISTORY_TARGET_ALIAS] requested=%lu cycle=%lu instr=%lu window=%lu\n", target, p.cycle, p.instr,
+              p.window);
+      continue;
+    }
+    selected_window = p.window;
+    if (!executor.flush())
+      return false;
+    proxy->sync();
+    if (proxy->state.csr.privilegeMode == 3) {
+      fprintf(stderr, "[HISTORY_SKIP_M] requested=%lu cycle=%lu instr=%lu window=%lu\n", target, p.cycle, p.instr,
+              p.window);
+      continue;
+    }
+    output.save(proxy, target, p);
+  }
+  return true;
+}
 
 // Wake each holder once. An empty request just releases the COW state.
 void release(Snapshot &h, unsigned targets = 0) {
