@@ -1,11 +1,21 @@
 /* Copyright (c) 2026 BOSC. Licensed under Mulan PSL v2. */
 #ifdef CONFIG_DIFFTEST_FORK_REF
-#include "checkpoint_trace.h"
+#include "checkpoint_history.h"
+#include "common.h"
+#include "mpool.h"
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
+#include <semaphore.h>
+#include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 constexpr unsigned MAX_TARGETS = 256;
@@ -55,6 +65,53 @@ struct Options {
   }
 } options;
 
+// FORK numbers segments in order. Retained bases precede the in-flight
+// segments, so both ranges fit in one ring. Recovery discards the suffix
+// before the promoted leader reuses its segment numbers.
+struct Snapshot {
+  std::atomic<pid_t> pid{0};
+  uint64_t generation, seq;
+  CheckpointPosition base, end;
+  sem_t ready;
+  unsigned target_count;
+  uint64_t targets[MAX_TARGETS];
+};
+
+Snapshot *slots = nullptr;
+size_t slot_count;
+std::string directory;
+
 } // namespace
+
+bool checkpoint_history_enabled() {
+  return slots != nullptr;
+}
+
+bool checkpoint_history_init(RefProxy *proxy, uint64_t fine_interval, bool use_cycles) {
+  if (!proxy->ref_trigger_checkpoint) {
+    fprintf(stderr, "[HISTORY_ERROR] REF lacks difftest_trigger_checkpoint\n");
+    return false;
+  }
+  if (!options.init(fine_interval, use_cycles))
+    return false;
+
+  directory = create_noop_filename("-history-XXXXXX");
+  const auto parent = directory.substr(0, directory.rfind('/'));
+  if ((mkdir(parent.c_str(), 0755) && errno != EEXIST) || !mkdtemp(directory.data()))
+    return false;
+  slot_count = MemoryIdxPool::MAX_READERS + options.max_bases + 1;
+  void *mem = mmap(nullptr, slot_count * sizeof(Snapshot), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED)
+    return false;
+  slots = static_cast<Snapshot *>(mem);
+  for (size_t i = 0; i < slot_count; ++i) {
+    new (&slots[i]) Snapshot();
+    if (sem_init(&slots[i].ready, 1, 0))
+      return false;
+  }
+  fprintf(stderr, "[HISTORY_INIT] fine_interval=%lu unit=%s directory=%s\n", options.interval, options.unit(),
+          directory.c_str());
+  return true;
+}
 
 #endif
