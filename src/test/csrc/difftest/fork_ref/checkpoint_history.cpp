@@ -15,9 +15,11 @@
 #include <semaphore.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 constexpr unsigned MAX_TARGETS = 256;
@@ -89,6 +91,65 @@ bool wait_child(pid_t pid) {
   int status;
   return TEMP_FAILURE_RETRY(waitpid(pid, &status, 0)) == pid && status == 0;
 }
+
+// Serialization patches PMEM. Only writer children may modify the
+// snapshot, and the parent publishes their images after validating replay.
+struct Writers {
+  struct Job {
+    pid_t pid;
+    std::string base;
+    uint64_t instr;
+  };
+  std::vector<Job> jobs;
+  size_t reaped = 0;
+
+  void reap() {
+    auto &job = jobs[reaped++];
+    if (job.pid > 0 && !wait_child(job.pid)) {
+      fprintf(stderr, "[CPT_ERROR] instr=%lu pid=%d\n", job.instr, job.pid);
+      job.pid = 0;
+    }
+  }
+
+  void save(RefProxy *proxy, uint64_t target, const CheckpointPosition &p) {
+    const auto base = directory + "/history-cycle" + std::to_string(p.cycle) + "-instr" + std::to_string(p.instr) +
+                      "-window" + std::to_string(p.window);
+    fprintf(stderr, "[HISTORY_TARGET] requested=%lu unit=%s cycle=%lu instr=%lu ref_instr=%lu window=%lu base=%s\n",
+            target, options.unit(), p.cycle, p.instr, proxy->ref_get_instr_count(), p.window, base.c_str());
+    if (jobs.size() - reaped == options.writers)
+      reap();
+    const pid_t parent = getpid();
+    const pid_t pid = fork();
+    if (pid == 0) {
+      if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
+        _exit(1);
+      proxy->ref_trigger_checkpoint((base + ".partial").c_str());
+      _exit(0);
+    }
+    if (pid < 0)
+      perror("Checkpoint fork");
+    jobs.push_back({pid, base, p.instr});
+  }
+
+  bool finish(bool publish, unsigned &published) {
+    while (reaped < jobs.size())
+      reap();
+    for (const auto &job: jobs) {
+      const auto partial = job.base + ".partial_memory_.zstd";
+      if (publish && job.pid > 0) {
+        const auto final = job.base + ".zstd";
+        if (!rename(partial.c_str(), final.c_str())) {
+          ++published;
+          fprintf(stderr, "[CPT_PUBLISH] instr=%lu pid=%d path=%s\n", job.instr, job.pid, final.c_str());
+          continue;
+        }
+        perror("Publish checkpoint");
+      }
+      unlink(partial.c_str());
+    }
+    return publish && published == jobs.size();
+  }
+};
 
 // Wake each holder once. An empty request just releases the COW state.
 void release(Snapshot &h, unsigned targets = 0) {
