@@ -44,6 +44,7 @@ bool setting(const char *name, uint64_t &value, uint64_t upper = UINT64_MAX, uin
 struct Options {
   bool by_cycle;
   uint64_t interval, keep = 10, writers = 2, max_bases = 32, max_rounding = UINT64_MAX;
+  std::vector<uint64_t> offsets;
 
   const char *unit() const {
     return by_cycle ? "cycles" : "instructions";
@@ -70,6 +71,25 @@ struct Options {
         !setting("FPGA_CPT_HISTORY_MAX_ROUNDING", max_rounding, UINT64_MAX, 0) ||
         !setting("FPGA_CPT_HISTORY_MAX_BASES", max_bases, 1024))
       return false;
+
+    const char *s = getenv("FPGA_CPT_HISTORY_OFFSETS");
+    if (!s)
+      return true;
+    const char *end = s + strlen(s);
+    while (true) {
+      uint64_t offset;
+      auto [next, error] = std::from_chars(s, end, offset);
+      if (error != std::errc{} || !offset || offsets.size() == keep || (next != end && *next != ',')) {
+        fprintf(stderr, "[HISTORY_ERROR] offsets must be up to %lu comma-separated positive counters\n", keep);
+        return false;
+      }
+      offsets.push_back(offset);
+      if (next == end)
+        break;
+      s = next + 1;
+    }
+    // Farthest first puts replay targets in increasing DUT order.
+    std::sort(offsets.rbegin(), offsets.rend());
     return true;
   }
 } options;
@@ -223,6 +243,19 @@ std::vector<uint64_t> select_targets() {
   std::vector<uint64_t> targets;
   const auto start = options.count(retained.front()->base);
   const auto end = options.count(retained.back()->end);
+  if (!options.offsets.empty()) {
+    for (auto offset: options.offsets) {
+      if (offset >= end - start) {
+        fprintf(stderr, "[HISTORY_UNAVAILABLE] offset=%lu trusted_end=%lu\n", offset, end);
+        failed = true;
+        continue;
+      }
+      targets.push_back(end - offset);
+      fprintf(stderr, "[HISTORY_OFFSET] offset=%lu trusted_end=%lu requested=%lu\n", offset, end, end - offset);
+    }
+    return targets;
+  }
+
   const auto grid = options.grid(end);
   for (uint64_t i = 0; i < grid.size; ++i) {
     const auto target = grid.first + i * options.interval;
@@ -324,7 +357,7 @@ bool checkpoint_history_accept(uint64_t seq) {
 
   // A segment covers (base, end]. Keep the one ending exactly on the oldest target.
   const auto end = options.count(h.end);
-  const auto first = options.grid(end).first;
+  const auto first = options.offsets.empty() ? options.grid(end).first : end - std::min(end, options.offsets.front());
   while (!retained.empty() && options.count(retained.front()->end) < first) {
     release(*retained.front());
     retained.pop_front();
