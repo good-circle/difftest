@@ -219,6 +219,8 @@ public:
   ~MemoryIdxPool() {
     cleanup();
   }
+  // A detached COW child can drop the mappings before exiting with _exit.
+  void cleanup();
   MemoryIdxPool(const MemoryIdxPool &) = delete;
   MemoryIdxPool &operator=(const MemoryIdxPool &) = delete;
   // The single producer may write up to contiguous slots before publishing.
@@ -280,7 +282,6 @@ private:
   size_t wait_next_free_group();
   void reclaim();
 #endif
-  void cleanup();
   Shared *shared = nullptr;
   char *memory_base = nullptr;
 #if (CONFIG_DMA_CHANNELS > 1)

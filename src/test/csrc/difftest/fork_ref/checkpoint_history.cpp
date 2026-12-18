@@ -8,16 +8,20 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <new>
+#include <sched.h>
 #include <semaphore.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -78,7 +82,7 @@ struct Snapshot {
   uint64_t generation, seq;
   CheckpointPosition base, end;
   sem_t ready;
-  unsigned target_count;
+  unsigned target_count, published;
   uint64_t targets[MAX_TARGETS];
 };
 
@@ -192,6 +196,29 @@ bool replay(const Snapshot &h, RefProxy *proxy, Writers &output) {
   return true;
 }
 
+[[noreturn]] void hold(Snapshot &h, RefProxy *proxy) {
+  // Release inherited device mappings and file descriptors while idle.
+  g_packet_pool->cleanup();
+  g_packet_pool = nullptr;
+  for (int sig: {SIGABRT, SIGSEGV, SIGBUS})
+    signal(sig, SIG_DFL);
+  closefrom(0);
+  if (TEMP_FAILURE_RETRY(sem_wait(&h.ready)))
+    _exit(1);
+  if (!h.target_count)
+    _exit(0);
+
+  const auto log = directory + "/g" + std::to_string(h.generation) + "-s" + std::to_string(h.seq) + ".worker.log";
+  if (open("/dev/null", O_RDONLY) != STDIN_FILENO ||
+      open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600) != STDOUT_FILENO || dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+    _exit(1);
+  Writers output;
+  const bool valid = replay(h, proxy, output);
+  const bool ok = output.finish(valid, h.published);
+  fflush(nullptr);
+  _exit(ok ? 0 : 1);
+}
+
 // Wake each holder once. An empty request just releases the COW state.
 void release(Snapshot &h, unsigned targets = 0) {
   const pid_t pid = h.pid.exchange(0);
@@ -235,6 +262,39 @@ bool checkpoint_history_init(RefProxy *proxy, uint64_t fine_interval, bool use_c
   fprintf(stderr, "[HISTORY_INIT] fine_interval=%lu unit=%s directory=%s\n", options.interval, options.unit(),
           directory.c_str());
   return true;
+}
+
+bool checkpoint_history_begin(RefProxy *proxy, uint64_t generation, uint64_t seq, CheckpointPosition base) {
+  if (!slots)
+    return true;
+  if (!trace.open())
+    return false;
+  auto &h = slots[seq % slot_count];
+  h.generation = generation;
+  h.seq = seq;
+  h.base = h.end = base;
+  h.published = 0;
+  // The kernel publishes the PID even if the checker dies during clone.
+  const pid_t supervisor = getppid();
+  fflush(nullptr);
+  const pid_t pid = syscall(SYS_clone, CLONE_PARENT | CLONE_PARENT_SETTID | SIGCHLD, nullptr, &h.pid, nullptr, 0);
+  if (pid == 0) {
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != supervisor)
+      _exit(1);
+    hold(h, proxy);
+  }
+  return pid > 0;
+}
+
+bool checkpoint_history_record(const DiffTestState &dut) {
+  return !slots || trace.record(dut);
+}
+
+void checkpoint_history_seal(uint64_t seq, CheckpointPosition end) {
+  if (!slots)
+    return;
+  slots[seq % slot_count].end = end;
+  trace.close();
 }
 
 bool checkpoint_history_accept(uint64_t seq) {
