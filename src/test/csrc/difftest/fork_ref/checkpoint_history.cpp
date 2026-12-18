@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <new>
 #include <semaphore.h>
 #include <string>
@@ -80,6 +81,7 @@ struct Snapshot {
 
 Snapshot *slots = nullptr;
 size_t slot_count;
+std::deque<Snapshot *> retained;
 std::string directory;
 bool failed = false;
 
@@ -131,6 +133,33 @@ bool checkpoint_history_init(RefProxy *proxy, uint64_t fine_interval, bool use_c
   fprintf(stderr, "[HISTORY_INIT] fine_interval=%lu unit=%s directory=%s\n", options.interval, options.unit(),
           directory.c_str());
   return true;
+}
+
+bool checkpoint_history_accept(uint64_t seq) {
+  if (!slots)
+    return true;
+  auto &h = slots[seq % slot_count];
+  if (h.end.window == h.base.window) {
+    release(h);
+    return !failed;
+  }
+  retained.push_back(&h);
+  fprintf(stderr, "[HISTORY_ACCEPT] generation=%lu segment=%lu base_cycle=%lu end_cycle=%lu end_window=%lu\n",
+          h.generation, seq, h.base.cycle, h.end.cycle, h.end.window);
+
+  // A segment covers (base, end]. Keep the one ending exactly on the oldest target.
+  const auto end = options.count(h.end);
+  const auto first = options.grid(end).first;
+  while (!retained.empty() && options.count(retained.front()->end) < first) {
+    release(*retained.front());
+    retained.pop_front();
+  }
+  if (retained.size() > options.max_bases) {
+    fprintf(stderr, "[HISTORY_PRESSURE] first_target=%lu retained=%zu max_bases=%lu\n", first, retained.size(),
+            options.max_bases);
+    return false;
+  }
+  return !failed;
 }
 
 void checkpoint_history_discard(uint64_t seq) {

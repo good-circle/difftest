@@ -6,6 +6,7 @@
 
 bool checkpoint_history_init(RefProxy *proxy, uint64_t interval, bool by_cycle);
 bool checkpoint_history_enabled();
+bool checkpoint_history_accept(uint64_t seq);
 void checkpoint_history_discard(uint64_t seq);
 bool checkpoint_history_poll();
 
