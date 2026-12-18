@@ -60,4 +60,15 @@ bool CheckpointTrace::record(const DiffTestState &dut) {
   }
   return true;
 }
+
+bool CheckpointTrace::replay(RefDriveExecutor &executor, CheckpointPosition &position) {
+  const auto &w = *reinterpret_cast<const Window *>(data + offset);
+  offset += sizeof(w);
+  position = {position.window + 1, w.cycle, w.instr};
+  if (!w.has_event)
+    return executor.execute(w.commits);
+  const auto result = executor.run(*reinterpret_cast<const RefDriveState *>(data + offset));
+  offset += sizeof(RefDriveState);
+  return result.status == RefDriveExecutor::OK || result.status == RefDriveExecutor::CRITICAL_MATCH;
+}
 #endif

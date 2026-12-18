@@ -4,6 +4,10 @@
 
 #include "ref_drive.h"
 
+struct CheckpointPosition {
+  uint64_t window, cycle, instr;
+};
+
 // The checker and its COW child have independent cursors into the same
 // mapping. The child reads only the prefix accepted by the supervisor.
 class CheckpointTrace {
@@ -11,6 +15,7 @@ public:
   bool open();
   void close();
   bool record(const DiffTestState &dut);
+  bool replay(RefDriveExecutor &executor, CheckpointPosition &position);
 
 private:
   char *data = nullptr;
