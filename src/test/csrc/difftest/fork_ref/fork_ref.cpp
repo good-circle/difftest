@@ -368,6 +368,11 @@ int difftest_ref_fork_start(uint64_t fork_interval_ms) {
     role = Role::LEADER;
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != supervisor_pid)
       _exit(2);
+    if (checkpoint_history_enabled()) {
+      // The receiver owns group cancellation and reaps all descendants.
+      signal(SIGINT, SIG_IGN);
+      signal(SIGTERM, SIG_IGN);
+    }
     return 1;
   }
   printf("RefSupervisor PID=%d Leader=%d PoolSlots=%zu\n", int(supervisor_pid), int(leader_pid),

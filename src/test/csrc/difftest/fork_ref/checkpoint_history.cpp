@@ -406,6 +406,10 @@ bool checkpoint_history_poll() {
 bool checkpoint_history_finish(bool export_requested) {
   if (!slots)
     return true;
+  if (export_requested && signal_num) {
+    fprintf(stderr, "[HISTORY_CANCELLED] signal=%d export=0\n", signal_num);
+    export_requested = false;
+  }
   size_t selected = 0, published = 0;
   if (export_requested && !retained.empty()) {
     const auto targets = select_targets();
