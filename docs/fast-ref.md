@@ -70,6 +70,8 @@ the last `FPGA_CPT_KEEP` grid points (default 10). For a 2M grid ending at
 `FPGA_CPT_HISTORY_MAX_BASES` limits retained segments (default 32).
 `FPGA_CPT_WRITERS` limits concurrent writers per segment (default 2).
 
+Set `FPGA_CPT_SHARED_BASELINE=1` to share the read-only FPGA startup image across forks.
+
 Mismatch and instruction budget stops export the verified prefix. If FAST stops
 early, SLOW finishes checking published windows and the run still fails.
 Good Trap, SIGINT and SIGTERM release history without starting export.

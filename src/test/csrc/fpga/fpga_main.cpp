@@ -41,6 +41,7 @@
 #include <inttypes.h>
 #include <mutex>
 #include <stdint.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef FPGA_SIM
@@ -303,6 +304,15 @@ void fpga_init() {
     }
   }
 #endif // FPGA_SIM
+
+#if defined(CONFIG_DIFFTEST_FORK_REF) && !defined(FPGA_SIM)
+  // H2C has finished. All readers can now share the immutable initial image.
+  const char *shared = getenv("FPGA_CPT_SHARED_BASELINE");
+  if (shared && !strcmp(shared, "1") && mprotect(simMemory->as_ptr(), simMemory->get_size(), PROT_READ)) {
+    perror("Protect FPGA initialization memory");
+    exit(EXIT_FAILURE);
+  }
+#endif
 
   difftest_init(args.enable_diff, ram_size);
 #ifdef CONFIG_DIFFTEST_FORK_REF

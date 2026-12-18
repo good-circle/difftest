@@ -183,11 +183,17 @@ void SimMemory::display_stats() {
 MmapMemory::MmapMemory(const char *image, uint64_t n_bytes, bool random_mem, uint32_t seed)
     : SimMemory(n_bytes), clone_full_mem(random_mem && seed != 0) {
   // initialize memory using Linux mmap
-  ram = (uint64_t *)mmap(NULL, memory_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+  int mapping = MAP_PRIVATE;
+#if defined(FPGA_HOST) && defined(CONFIG_DIFFTEST_FORK_REF) && !defined(FPGA_SIM)
+  const char *shared = getenv("FPGA_CPT_SHARED_BASELINE");
+  if (shared && !strcmp(shared, "1"))
+    mapping = MAP_SHARED;
+#endif
+  ram = (uint64_t *)mmap(NULL, memory_size, PROT_READ | PROT_WRITE, MAP_ANON | mapping | MAP_NORESERVE, -1, 0);
   if (ram == (uint64_t *)MAP_FAILED) {
     printf("Warning: Insufficient phisical memory\n");
     memory_size = 128 * 1024 * 1024UL;
-    ram = (uint64_t *)mmap(NULL, memory_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    ram = (uint64_t *)mmap(NULL, memory_size, PROT_READ | PROT_WRITE, MAP_ANON | mapping, -1, 0);
     if (ram == (uint64_t *)MAP_FAILED) {
       printf("Error: Cound not mmap 0x%lx bytes\n", memory_size);
       assert(0);
