@@ -15,6 +15,9 @@
 ***************************************************************************************/
 
 #include "args.h"
+#ifdef CONFIG_DIFFTEST_FORK_REF
+#include "fork_ref/checkpoint_history.h"
+#endif
 #include "common.h"
 #include "device.h"
 #include "diffstate.h"
@@ -513,6 +516,9 @@ extern "C" void fpga_nstep(uint8_t step) {
       printf("FastEndpoint Result=%d\n", ret);
 #endif
       fflush(stdout);
+      // Keep the pool readable until SLOW has checked the published prefix.
+      if (ret == FPGA_FAIL && checkpoint_history_enabled())
+        difftest_ref_fork_fast_error(false);
     }
 #endif
     if (ret == FPGA_FAIL && g_packet_pool)

@@ -263,6 +263,13 @@ bool recover(uint64_t seq) {
   }
   // Publication is stopped, so no unseen fork or reader can appear now.
   const uint64_t end = control->head.load(std::memory_order_acquire);
+  // On FAST failure, keep the verified SLOW endpoint for checkpoint export.
+  // Later segments may have inherited the divergent FAST state.
+  if (checkpoint_history_enabled() && segment(end - 1).fast_failed) {
+    accept(seq);
+    fprintf(stderr, "REF failed FAST endpoint drained Segment=%lu Window=%lu\n", seq, trusted_windows);
+    return false;
+  }
   kill(leader_pid, SIGKILL);
   for (uint64_t i = seq + 1; i < end; ++i) {
     Segment &s = segment(i);
@@ -526,6 +533,8 @@ void difftest_ref_fork_publish(Difftest *self) {
   control->published_windows.store(++windows, std::memory_order_release);
 }
 void difftest_ref_fork_fast_error(bool include_current_window) {
+  if (current_segment == OPEN_END)
+    return; // The FPGA can fail before the first commit.
   Segment &s = segment(current_segment);
   // The current raw DUT window is already retained by the checker's reader.
   // A failure inside step includes it; a flush before step or at finish seals
