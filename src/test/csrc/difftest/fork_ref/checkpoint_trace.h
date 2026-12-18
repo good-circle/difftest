@@ -10,6 +10,7 @@ class CheckpointTrace {
 public:
   bool open();
   void close();
+  bool record(const DiffTestState &dut);
 
 private:
   char *data = nullptr;
