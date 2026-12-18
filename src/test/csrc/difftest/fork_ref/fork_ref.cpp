@@ -247,6 +247,8 @@ void accept(uint64_t seq) {
   trap->instrCnt = s.slow_instr;
   trap->cycleCnt = s.slow_cycle;
   trusted_windows = s.end_window.load(std::memory_order_acquire);
+  if (checkpoint_history_enabled() && trusted_windows > s.start_window)
+    drain_start_ms = 0;
   ++trusted_segment;
   ++accepted_segments;
 }
