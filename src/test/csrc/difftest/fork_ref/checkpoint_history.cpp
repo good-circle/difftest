@@ -15,6 +15,7 @@
 #include <deque>
 #include <fcntl.h>
 #include <new>
+#include <optional>
 #include <sched.h>
 #include <semaphore.h>
 #include <string>
@@ -101,6 +102,7 @@ struct Snapshot {
   std::atomic<pid_t> pid{0};
   uint64_t generation, seq;
   CheckpointPosition base, end;
+  std::optional<DifftestStateHash> hash;
   sem_t ready;
   unsigned target_count, published;
   uint64_t targets[MAX_TARGETS];
@@ -213,7 +215,18 @@ bool replay(const Snapshot &h, RefProxy *proxy, Writers &output) {
     }
     output.save(proxy, target, p);
   }
-  return true;
+  // A failed checker may already have executed the failing window.
+  if (!h.hash)
+    return true;
+  while (p.window < h.end.window) {
+    if (!trace.replay(executor, p))
+      return false;
+  }
+  DifftestStateHash actual;
+  if (executor.flush() && proxy->state_hash(actual) && actual == *h.hash)
+    return true;
+  fprintf(stderr, "[HISTORY_ERROR] replay differs at window=%lu\n", p.window);
+  return false;
 }
 
 [[noreturn]] void hold(Snapshot &h, RefProxy *proxy) {
@@ -319,6 +332,7 @@ bool checkpoint_history_begin(RefProxy *proxy, uint64_t generation, uint64_t seq
   h.generation = generation;
   h.seq = seq;
   h.base = h.end = base;
+  h.hash.reset();
   h.published = 0;
   // The kernel publishes the PID even if the checker dies during clone.
   const pid_t supervisor = getppid();
@@ -343,7 +357,7 @@ void checkpoint_history_seal(uint64_t seq, CheckpointPosition end) {
   trace.close();
 }
 
-bool checkpoint_history_accept(uint64_t seq) {
+bool checkpoint_history_accept(uint64_t seq, const DifftestStateHash *hash) {
   if (!slots)
     return true;
   auto &h = slots[seq % slot_count];
@@ -351,6 +365,8 @@ bool checkpoint_history_accept(uint64_t seq) {
     release(h);
     return !failed;
   }
+  if (hash)
+    h.hash = *hash;
   retained.push_back(&h);
   fprintf(stderr, "[HISTORY_ACCEPT] generation=%lu segment=%lu base_cycle=%lu end_cycle=%lu end_window=%lu\n",
           h.generation, seq, h.base.cycle, h.end.cycle, h.end.window);
