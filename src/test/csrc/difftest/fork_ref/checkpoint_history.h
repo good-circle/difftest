@@ -12,5 +12,6 @@ void checkpoint_history_seal(uint64_t seq, CheckpointPosition end);
 bool checkpoint_history_accept(uint64_t seq);
 void checkpoint_history_discard(uint64_t seq);
 bool checkpoint_history_poll();
+bool checkpoint_history_finish(bool export_requested);
 
 #endif

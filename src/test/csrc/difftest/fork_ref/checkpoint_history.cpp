@@ -219,6 +219,19 @@ bool replay(const Snapshot &h, RefProxy *proxy, Writers &output) {
   _exit(ok ? 0 : 1);
 }
 
+std::vector<uint64_t> select_targets() {
+  std::vector<uint64_t> targets;
+  const auto start = options.count(retained.front()->base);
+  const auto end = options.count(retained.back()->end);
+  const auto grid = options.grid(end);
+  for (uint64_t i = 0; i < grid.size; ++i) {
+    const auto target = grid.first + i * options.interval;
+    if (target > start)
+      targets.push_back(target);
+  }
+  return targets;
+}
+
 // Wake each holder once. An empty request just releases the COW state.
 void release(Snapshot &h, unsigned targets = 0) {
   const pid_t pid = h.pid.exchange(0);
@@ -338,6 +351,37 @@ bool checkpoint_history_poll() {
       failed = true;
     }
   }
+  return !failed;
+}
+
+bool checkpoint_history_finish(bool export_requested) {
+  if (!slots)
+    return true;
+  size_t selected = 0, published = 0;
+  if (export_requested && !retained.empty()) {
+    const auto targets = select_targets();
+    selected = targets.size();
+    fprintf(stderr, "[HISTORY_AUTOMATIC] selected=%zu trusted_end=%lu\n", selected,
+            options.count(retained.back()->end));
+    auto target = targets.begin();
+    for (auto *h: retained) {
+      unsigned n = 0;
+      while (target != targets.end() && *target <= options.count(h->end))
+        h->targets[n++] = *target++;
+      release(*h, n);
+      published += h->published;
+    }
+  }
+  for (size_t i = 0; i < slot_count; ++i) {
+    release(slots[i]);
+    sem_destroy(&slots[i].ready);
+  }
+  fprintf(stderr, "[HISTORY_FINISH] export=%d accepted_bases=%zu success=%d selected=%zu published=%zu directory=%s\n",
+          export_requested, retained.size(), !failed, selected, published, directory.c_str());
+  retained.clear();
+  munmap(slots, slot_count * sizeof(Snapshot));
+  slots = nullptr;
+  slot_count = 0;
   return !failed;
 }
 
