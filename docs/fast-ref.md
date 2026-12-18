@@ -38,3 +38,49 @@ make fpga-build FPGA=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 USE_THREAD_MEMPOO
 `--ila-size N` (default `0`, disabled) limits DUT cycles ahead of the SLOW-checked base, which Host advances after successful checking.
 
 Instruction-budget endpoints drain the verified prefix while remaining `EXCEED` (host exit 1); they are not GoodTrap or workload completion.
+
+## FPGA checkpoints with FORK REF
+
+Use a single-core XDMA host and NEMU FastREF with single-file zstd checkpoints.
+The FAST leader forks a SLOW checker every `--ref-fork-interval` seconds.
+Each checker retains its initial state using copy-on-write and records REF inputs
+in shared memory. Each segment can record up to 256 MiB. Shorten the fork
+interval if a segment exceeds this limit.
+
+Use one interval option to enable checkpoints. This example selects up to ten
+points on a grid of 2M retired DUT instructions. For DUT cycles, use
+`--take-cpt-cycle-interval` instead. Only `--ref-fork-interval` sets fork timing.
+
+```bash
+./build/fpga-host -i "$IMAGE" --diff="$REF" --ram-size=8GB --packet-pool-log2=20 \
+  --ref-mode=fork --ref-fork-interval=1 --take-cpt-interval=2M
+```
+
+For relative positions, set this variable before starting the host.
+
+```bash
+export FPGA_CPT_HISTORY_OFFSETS=1000,2000,5000,10000,20000,50000,100000,200000,500000,1000000
+```
+
+Offsets count back from the last window verified by SLOW in the selected
+unit. With offsets, the host retains history through the farthest target
+(1M above). Without offsets, the host retains segments from the earliest of
+the last `FPGA_CPT_KEEP` grid points (default 10). For a 2M grid ending at
+25M, these points run from 6M to 24M. A target at a segment end uses that segment.
+`FPGA_CPT_HISTORY_MAX_BASES` limits retained segments (default 32).
+`FPGA_CPT_WRITERS` limits concurrent writers per segment (default 2).
+
+Mismatch and instruction budget stops export the verified prefix. If FAST stops
+early, SLOW finishes checking published windows and the run still fails.
+Good Trap, SIGINT and SIGTERM release history without starting export.
+
+Each selected process uses `RefDriveExecutor` to replay its segment once. Writers
+save the first window reaching each target. Complete segments must match SLOW
+state and store hashes before publication. A failed segment has no endpoint hash
+and contributes only windows checked before the failure.
+
+Find images and worker logs under the directory printed by `[HISTORY_INIT]`.
+Logs show actual positions, aliases, skipped M-mode windows and rounding beyond
+`FPGA_CPT_HISTORY_MAX_ROUNDING`. Missing offsets mark the export incomplete.
+`[HISTORY_FINISH]` reports selected targets and published files. A successful
+replay can publish zero files if all selected windows are skipped.
